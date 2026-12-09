@@ -44,8 +44,33 @@ import PlainButtonComponent
 import BundleIconComponent
 import MarqueeComponent
 import EdgeEffect
+import PeerInfoData
 
 final class PeerInfoHeaderRegularContentNode: SparseNode {
+    /// VoiceOver: the action buttons' container spans the header from its top, so the frame sort would read the buttons
+    /// before the avatar and the name. They are read where they are drawn: after the name, status and balance, before the
+    /// music strip below them.
+    weak var accessibilityButtonsNode: ASDisplayNode?
+    weak var accessibilityTrailingView: UIView?
+    
+    override var accessibilityElements: [Any]? {
+        get {
+            guard var elements = super.accessibilityElements else {
+                return nil
+            }
+            if let buttonsNode = self.accessibilityButtonsNode, buttonsNode.isNodeLoaded, case let buttonsView = buttonsNode.view, let index = elements.firstIndex(where: { ($0 as AnyObject) === buttonsView }) {
+                let buttons = elements.remove(at: index)
+                if let trailingView = self.accessibilityTrailingView, let trailingIndex = elements.firstIndex(where: { ($0 as AnyObject) === trailingView }) {
+                    elements.insert(buttons, at: trailingIndex)
+                } else {
+                    elements.append(buttons)
+                }
+            }
+            return elements
+        } set(value) {
+            super.accessibilityElements = value
+        }
+    }
 }
 
 enum PeerInfoHeaderTextFieldNodeKey: Equatable {
@@ -75,7 +100,8 @@ final class PeerInfoHeaderNode: ASDisplayNode {
     private var isSearching: Bool = false
     private var avatarSize: CGFloat?
     
-    private let isOpenedFromChat: Bool
+    /// Opened from the chat with the user: its buttons (`peerInfoHeaderIsInUserChat`).
+    private let isInUserChat: Bool
     private let isSettings: Bool
     private let isMyProfile: Bool
     private let videoCallsEnabled: Bool
@@ -83,6 +109,10 @@ final class PeerInfoHeaderNode: ASDisplayNode {
     private let chatLocation: ChatLocation
     
     private(set) var isAvatarExpanded: Bool
+    /// The title and buttons laid on the expanded photo's lower part.
+    var expandedAvatarBottomHeight: CGFloat {
+        return (self.isSettings || self.isMyProfile) ? 60.0 : 98.0
+    }
     var skipCollapseCompletion = false
     var ignoreCollapse = false
     
@@ -237,7 +267,8 @@ final class PeerInfoHeaderNode: ASDisplayNode {
     var updateNavigationGlass: ((PeerInfoNavigationGlass, ContainedViewLayoutTransition) -> Void)?
     /// Whether the header puts something in the bar's row place (its search, a pane's own navigation content).
     var updateNavigationRowHidden: ((Bool, ContainedViewLayoutTransition) -> Void)?
-    /// The bar's right buttons in its row, both sets (the title clears them when the header is collapsed).
+    /// The bar's right buttons in its row, the wider of its two sets, which it never shows together (the title clears
+    /// them when the header is collapsed).
     var navigationRowRightButtonCount: Int = 0
     
     private(set) var contentButtonBackgroundColor: UIColor?
@@ -256,11 +287,11 @@ final class PeerInfoHeaderNode: ASDisplayNode {
     private var currentStarRating: TelegramStarRating?
     private var currentPendingStarRating: TelegramStarPendingRating?
     
-    init(context: AccountContext, controller: PeerInfoScreenImpl, avatarInitiallyExpanded: Bool, isOpenedFromChat: Bool, isMediaOnly: Bool, isSettings: Bool, isMyProfile: Bool, forumTopicThreadId: Int64?, chatLocation: ChatLocation) {
+    init(context: AccountContext, controller: PeerInfoScreenImpl, avatarInitiallyExpanded: Bool, isInUserChat: Bool, isMediaOnly: Bool, isSettings: Bool, isMyProfile: Bool, forumTopicThreadId: Int64?, chatLocation: ChatLocation) {
         self.context = context
         self.controller = controller
         self.isAvatarExpanded = avatarInitiallyExpanded
-        self.isOpenedFromChat = isOpenedFromChat
+        self.isInUserChat = isInUserChat
         self.isSettings = isSettings
         self.isMyProfile = isMyProfile
         self.videoCallsEnabled = true
@@ -280,6 +311,8 @@ final class PeerInfoHeaderNode: ASDisplayNode {
         self.titleNodeRawContainer = ASDisplayNode()
         self.titleNode = MultiScaleTextNode(stateKeys: [TitleNodeStateRegular, TitleNodeStateExpanded])
         self.titleNode.displaysAsynchronously = false
+        // The peer's name is the screen's title. (Its text elements carry the label; the containers stay unlabelled.)
+        self.titleNode.textAccessibilityTraits = .header
         
         self.titleCredibilityIconView = ComponentHostView<Empty>()
         self.titleNode.stateNode(forKey: TitleNodeStateRegular)?.view.addSubview(self.titleCredibilityIconView)
@@ -377,6 +410,7 @@ final class PeerInfoHeaderNode: ASDisplayNode {
         
         if !isMediaOnly {
             self.regularContentNode.addSubnode(self.buttonsContainerNode)
+            self.regularContentNode.accessibilityButtonsNode = self.buttonsContainerNode
         }
         
         self.addSubnode(self.editingContentNode)
@@ -429,6 +463,22 @@ final class PeerInfoHeaderNode: ASDisplayNode {
     
     deinit {
         self.emojiStatusPackDisposable.dispose()
+    }
+    
+    /// VoiceOver: the avatar, name and status (with the buttons, in `PeerInfoHeaderRegularContentNode`), then the gifts
+    /// on the cover. The cover spans the header from its top, so the frame sort would read the gifts first.
+    override var accessibilityElements: [Any]? {
+        get {
+            guard var elements = super.accessibilityElements else {
+                return nil
+            }
+            if let giftsCoverView = self.giftsCover.view, let index = elements.firstIndex(where: { ($0 as AnyObject) === giftsCoverView }) {
+                elements.append(elements.remove(at: index))
+            }
+            return elements
+        } set(value) {
+            super.accessibilityElements = value
+        }
     }
     
     override func didLoad() {
@@ -611,7 +661,7 @@ final class PeerInfoHeaderNode: ASDisplayNode {
         }
         
         let actionButtonKeys: [PeerInfoHeaderButtonKey] = (self.isSettings || self.isMyProfile) ? [] : peerInfoHeaderActionButtons(peer: peer, isSecretChat: isSecretChat, isContact: isContact)
-        let buttonKeys: [PeerInfoHeaderButtonKey] = (self.isSettings || self.isMyProfile) ? [] : peerInfoHeaderButtons(peer: peer, cachedData: cachedData, isOpenedFromChat: self.isOpenedFromChat, isExpanded: true, videoCallsEnabled: width > 320.0 && self.videoCallsEnabled, isSecretChat: isSecretChat, isContact: isContact, threadInfo: threadData?.info)
+        let buttonKeys: [PeerInfoHeaderButtonKey] = (self.isSettings || self.isMyProfile) ? [] : peerInfoHeaderButtons(peer: peer, cachedData: cachedData, isOpenedFromChat: self.isInUserChat, isExpanded: true, videoCallsEnabled: width > 320.0 && self.videoCallsEnabled, isSecretChat: isSecretChat, isContact: isContact, threadInfo: threadData?.info)
         
         let backgroundCoverSubject: PeerInfoCoverComponent.Subject?
         var backgroundCoverAnimateIn = false
@@ -1202,13 +1252,7 @@ final class PeerInfoHeaderNode: ASDisplayNode {
         self.avatarListNode.listContainerNode.currentItemNode?.updateTransitionFraction(0.0, transition: transition)
         self.avatarOverlayNode.updateTransitionFraction(0.0, transition: transition)
         
-        let expandedAvatarControlsHeight: CGFloat = 61.0
-        var expandedAvatarListHeight = min(width, containerHeight - expandedAvatarControlsHeight)
-        if self.isSettings || self.isMyProfile {
-            expandedAvatarListHeight = expandedAvatarListHeight + 60.0
-        } else {
-            expandedAvatarListHeight = expandedAvatarListHeight + 98.0
-        }
+        let expandedAvatarListHeight = peerInfoExpandedAvatarHeight(containerSize: CGSize(width: width, height: containerHeight), bottomHeight: self.expandedAvatarBottomHeight)
         
         let expandedAvatarListSize = CGSize(width: width, height: expandedAvatarListHeight)
                 
@@ -1400,7 +1444,22 @@ final class PeerInfoHeaderNode: ASDisplayNode {
             titleConstrainedSize.width -= 60.0
         }
         
-        let titleNodeLayout = self.titleNode.updateLayout(text: titleStringText, states: [
+        // VoiceOver reads the badge drawn beside the name, as a chat list row does (ChatListItem).
+        var titleAccessibilityText = titleStringText
+        switch credibilityIcon {
+        case .verified:
+            titleAccessibilityText += ", \(presentationData.strings.VoiceOver_Common_Verified)"
+        case .premium:
+            titleAccessibilityText += ", \(presentationData.strings.Premium_Premium)"
+        case .fake:
+            titleAccessibilityText += ", \(presentationData.strings.Message_FakeAccount)"
+        case .scam:
+            titleAccessibilityText += ", \(presentationData.strings.Message_ScamAccount)"
+        case .none, .emojiStatus:
+            break
+        }
+        
+        let titleNodeLayout = self.titleNode.updateLayout(attributedText: NSAttributedString(string: titleStringText), accessibilityText: titleAccessibilityText, states: [
             TitleNodeStateRegular: MultiScaleTextState(attributes: titleAttributes, constrainedSize: titleConstrainedSize),
             TitleNodeStateExpanded: MultiScaleTextState(attributes: smallTitleAttributes, constrainedSize: titleConstrainedSize)
         ], mainState: TitleNodeStateRegular)
@@ -1433,6 +1492,8 @@ final class PeerInfoHeaderNode: ASDisplayNode {
         }
         #endif
 
+        self.avatarListNode.avatarContainerNode.updateAccessibility(label: presentationData.strings.Privacy_ProfilePhoto, moreLabel: presentationData.strings.Common_More)
+        
         if let starRating = self.currentStarRating {
             let subtitleRating: ComponentView<Empty>
             var subtitleRatingTransition = ComponentTransition(transition)
@@ -1463,7 +1524,8 @@ final class PeerInfoHeaderNode: ASDisplayNode {
                             customTheme: self.presentationData?.theme
                         ))
                     },
-                    debugLevel: self.context.sharedContext.immediateExperimentalUISettings.debugRatingLayout
+                    debugLevel: self.context.sharedContext.immediateExperimentalUISettings.debugRatingLayout,
+                    accessibilityLabel: presentationData.strings.ProfileLevelInfo_Title
                 )),
                 environment: {},
                 containerSize: CGSize(width: width - 12.0 * 2.0 - stripLeft - stripRight, height: 100.0)
@@ -1503,7 +1565,6 @@ final class PeerInfoHeaderNode: ASDisplayNode {
         } else {
             subtitleNodeLayout = self.subtitleNode.updateLayout(text: subtitleStringText, states: subtitleStates, mainState: subtitleMainState)
         }
-        self.subtitleNode.accessibilityLabel = subtitleStringText
         
         var subtitleButtonHorizontalOffset: CGFloat = 0.0
         if subtitleIsButton {
@@ -1562,6 +1623,15 @@ final class PeerInfoHeaderNode: ASDisplayNode {
             
             transition.updateFrame(node: subtitleBackgroundButton, frame: subtitleBackgroundFrame)
             
+            // The button covers the status text and opens the forum: one element that reads the text, in place of
+            // the text's own elements (updateLayout above makes them elements again on every pass).
+            subtitleBackgroundButton.isAccessibilityElement = true
+            subtitleBackgroundButton.accessibilityLabel = subtitleStringText
+            subtitleBackgroundButton.accessibilityTraits = .button
+            for key in [TitleNodeStateRegular, TitleNodeStateExpanded] {
+                self.subtitleNode.stateNode(forKey: key)?.isAccessibilityElement = false
+            }
+            
             if let arrowImage = subtitleArrowNode.image {
                 let scaleFactor: CGFloat = 0.8
                 let arrowSize = CGSize(width: floorToScreenPixels(arrowImage.size.width * scaleFactor), height: floorToScreenPixels(arrowImage.size.height * scaleFactor))
@@ -1616,13 +1686,11 @@ final class PeerInfoHeaderNode: ASDisplayNode {
         } else {
             panelSubtitleNodeLayout = self.panelSubtitleNode.updateLayout(text: panelSubtitleString?.text ?? subtitleStringText, states: panelSubtitleStates, mainState: subtitleMainState)
         }
-        self.panelSubtitleNode.accessibilityLabel = panelSubtitleString?.text ?? subtitleStringText
         
         let usernameNodeLayout = self.usernameNode.updateLayout(text: usernameString.text, states: [
             TitleNodeStateRegular: MultiScaleTextState(attributes: usernameString.attributes, constrainedSize: CGSize(width: titleConstrainedSize.width, height: titleConstrainedSize.height)),
             TitleNodeStateExpanded: MultiScaleTextState(attributes: usernameString.attributes, constrainedSize: CGSize(width: width - titleNodeLayout[TitleNodeStateExpanded]!.size.width - 8.0, height: titleConstrainedSize.height))
         ], mainState: TitleNodeStateRegular)
-        self.usernameNode.accessibilityLabel = usernameString.text
         
         let avatarCenter = avatarFrame.center
         
@@ -2031,6 +2099,7 @@ final class PeerInfoHeaderNode: ASDisplayNode {
             self.avatarListNode.containerNode.view.mask = nil
         }
         
+        self.avatarListNode.listContainerNode.setByYouBottomInset = bottomInset + ((self.isSettings || self.isMyProfile) ? 0.0 : 83.0)
         self.avatarListNode.listContainerNode.update(size: expandedAvatarListSize, peer: peer, isExpanded: self.isAvatarExpanded, transition: transition)
         if self.avatarListNode.listContainerNode.isCollapsing && !self.ignoreCollapse {
             self.avatarListNode.avatarContainerNode.canAttachVideo = false
@@ -2076,68 +2145,68 @@ final class PeerInfoHeaderNode: ASDisplayNode {
         let apparentHeight = backgroundHeight
         let apparentBackgroundHeight = backgroundHeight
         
-        if !titleSize.width.isZero && !titleSize.height.isZero {
-            let titleScale: CGFloat
-            let subtitleScale: CGFloat
-            var subtitleOffset: CGFloat = 0.0
-            let subtitleBadgeFraction: CGFloat
-            if self.isAvatarExpanded {
-                titleScale = expandedTitleScale
-                subtitleScale = 1.0
-                subtitleBadgeFraction = 1.0
+        // Laid out whatever the title measures: a name of characters that draw nothing measures zero wide, and skipping
+        // this left the status line, its level badge and the title's emoji status at the header's origin (#184).
+        let titleScale: CGFloat
+        let subtitleScale: CGFloat
+        var subtitleOffset: CGFloat = 0.0
+        let subtitleBadgeFraction: CGFloat
+        if self.isAvatarExpanded {
+            titleScale = expandedTitleScale
+            subtitleScale = 1.0
+            subtitleBadgeFraction = 1.0
+        } else {
+            titleScale = (1.0 - titleCollapseFraction) * 1.0 + titleCollapseFraction * titleMinScale
+            subtitleScale = (1.0 - titleCollapseFraction) * 1.0 + titleCollapseFraction * subtitleMinScale
+            subtitleOffset = titleCollapseFraction * -1.0
+            subtitleBadgeFraction = (1.0 - titleCollapseFraction)
+        }
+        
+        let rawTitleFrame = titleFrame.offsetBy(dx: self.isAvatarExpanded ? titleExpandedHorizontalOffset : titleHorizontalOffset * titleScale, dy: 0.0)
+        self.titleNodeRawContainer.frame = rawTitleFrame
+        transition.updateFrame(node: self.titleNode, frame: CGRect(origin: CGPoint(), size: CGSize()))
+        let rawSubtitleFrame = subtitleFrame
+        self.subtitleNodeRawContainer.frame = rawSubtitleFrame
+        let rawUsernameFrame = usernameFrame
+        self.usernameNodeRawContainer.frame = rawUsernameFrame
+        if self.isAvatarExpanded {
+            transition.updateFrameAdditive(node: self.titleNodeContainer, frame: CGRect(origin: rawTitleFrame.center, size: CGSize()).offsetBy(dx: 0.0, dy: titleOffset + apparentTitleLockOffset))
+            transition.updateFrameAdditive(node: self.subtitleNodeContainer, frame: CGRect(origin: rawSubtitleFrame.center, size: CGSize()).offsetBy(dx: 0.0, dy: titleOffset))
+            transition.updateFrameAdditive(node: self.usernameNodeContainer, frame: CGRect(origin: rawUsernameFrame.center, size: CGSize()).offsetBy(dx: 0.0, dy: titleOffset))
+        } else {
+            transition.updateFrameAdditiveToCenter(node: self.titleNodeContainer, frame: CGRect(origin: rawTitleFrame.center, size: CGSize()).offsetBy(dx: 0.0, dy: titleOffset + apparentTitleLockOffset))
+            
+            var subtitleCenter = rawSubtitleFrame.center
+            subtitleCenter.x = rawTitleFrame.center.x + (subtitleCenter.x - rawTitleFrame.center.x) * subtitleScale
+            subtitleCenter.y += subtitleOffset
+            transition.updateFrameAdditiveToCenter(node: self.subtitleNodeContainer, frame: CGRect(origin: subtitleCenter, size: CGSize()).offsetBy(dx: 0.0, dy: titleOffset))
+            
+            var usernameCenter = rawUsernameFrame.center
+            usernameCenter.x = rawTitleFrame.center.x + (usernameCenter.x - rawTitleFrame.center.x) * subtitleScale
+            transition.updateFrameAdditiveToCenter(node: self.usernameNodeContainer, frame: CGRect(origin: usernameCenter, size: CGSize()).offsetBy(dx: 0.0, dy: titleOffset))
+        }
+        transition.updatePosition(node: self.subtitleNode, position: CGPoint(x: 0.0, y: subtitleOffset))
+        transition.updateFrame(node: self.panelSubtitleNode, frame: CGRect(origin: CGPoint(x: 0.0, y: panelSubtitleOffset - 1.0), size: CGSize()))
+        transition.updateFrame(node: self.usernameNode, frame: CGRect(origin: CGPoint(), size: CGSize()))
+        transition.updateSublayerTransformScaleAdditive(node: self.titleNodeContainer, scale: titleScale)
+        transition.updateSublayerTransformScaleAdditive(node: self.subtitleNodeContainer, scale: subtitleScale)
+        transition.updateSublayerTransformScaleAdditive(node: self.usernameNodeContainer, scale: subtitleScale)
+        
+        if let subtitleBadgeView = self.subtitleBadgeView, let subtitleBadgeSize {
+            let subtitleBadgeFrame = CGRect(origin: CGPoint(x: (subtitleSize.width + 8.0) * 0.5, y: floor((-subtitleBadgeSize.height) * 0.5)), size: subtitleBadgeSize)
+            transition.updateFrameAdditive(view: subtitleBadgeView, frame: subtitleBadgeFrame)
+            transition.updateAlpha(layer: subtitleBadgeView.layer, alpha: subtitleBadgeFraction)
+        }
+        
+        if let subtitleRatingView = self.subtitleRating?.view, let subtitleRatingSize {
+            let subtitleBadgeFrame = CGRect(origin: CGPoint(x: (-subtitleSize.width) * 0.5 - subtitleRatingInset, y: floor((-subtitleRatingSize.height) * 0.5)), size: subtitleRatingSize)
+            
+            if subtitleRatingView.frame.isEmpty {
+                subtitleRatingView.frame = subtitleBadgeFrame
+                subtitleRatingView.alpha = subtitleAlpha
             } else {
-                titleScale = (1.0 - titleCollapseFraction) * 1.0 + titleCollapseFraction * titleMinScale
-                subtitleScale = (1.0 - titleCollapseFraction) * 1.0 + titleCollapseFraction * subtitleMinScale
-                subtitleOffset = titleCollapseFraction * -1.0
-                subtitleBadgeFraction = (1.0 - titleCollapseFraction)
-            }
-            
-            let rawTitleFrame = titleFrame.offsetBy(dx: self.isAvatarExpanded ? titleExpandedHorizontalOffset : titleHorizontalOffset * titleScale, dy: 0.0)
-            self.titleNodeRawContainer.frame = rawTitleFrame
-            transition.updateFrame(node: self.titleNode, frame: CGRect(origin: CGPoint(), size: CGSize()))
-            let rawSubtitleFrame = subtitleFrame
-            self.subtitleNodeRawContainer.frame = rawSubtitleFrame
-            let rawUsernameFrame = usernameFrame
-            self.usernameNodeRawContainer.frame = rawUsernameFrame
-            if self.isAvatarExpanded {
-                transition.updateFrameAdditive(node: self.titleNodeContainer, frame: CGRect(origin: rawTitleFrame.center, size: CGSize()).offsetBy(dx: 0.0, dy: titleOffset + apparentTitleLockOffset))
-                transition.updateFrameAdditive(node: self.subtitleNodeContainer, frame: CGRect(origin: rawSubtitleFrame.center, size: CGSize()).offsetBy(dx: 0.0, dy: titleOffset))
-                transition.updateFrameAdditive(node: self.usernameNodeContainer, frame: CGRect(origin: rawUsernameFrame.center, size: CGSize()).offsetBy(dx: 0.0, dy: titleOffset))
-            } else {
-                transition.updateFrameAdditiveToCenter(node: self.titleNodeContainer, frame: CGRect(origin: rawTitleFrame.center, size: CGSize()).offsetBy(dx: 0.0, dy: titleOffset + apparentTitleLockOffset))
-                
-                var subtitleCenter = rawSubtitleFrame.center
-                subtitleCenter.x = rawTitleFrame.center.x + (subtitleCenter.x - rawTitleFrame.center.x) * subtitleScale
-                subtitleCenter.y += subtitleOffset
-                transition.updateFrameAdditiveToCenter(node: self.subtitleNodeContainer, frame: CGRect(origin: subtitleCenter, size: CGSize()).offsetBy(dx: 0.0, dy: titleOffset))
-                
-                var usernameCenter = rawUsernameFrame.center
-                usernameCenter.x = rawTitleFrame.center.x + (usernameCenter.x - rawTitleFrame.center.x) * subtitleScale
-                transition.updateFrameAdditiveToCenter(node: self.usernameNodeContainer, frame: CGRect(origin: usernameCenter, size: CGSize()).offsetBy(dx: 0.0, dy: titleOffset))
-            }
-            transition.updatePosition(node: self.subtitleNode, position: CGPoint(x: 0.0, y: subtitleOffset))
-            transition.updateFrame(node: self.panelSubtitleNode, frame: CGRect(origin: CGPoint(x: 0.0, y: panelSubtitleOffset - 1.0), size: CGSize()))
-            transition.updateFrame(node: self.usernameNode, frame: CGRect(origin: CGPoint(), size: CGSize()))
-            transition.updateSublayerTransformScaleAdditive(node: self.titleNodeContainer, scale: titleScale)
-            transition.updateSublayerTransformScaleAdditive(node: self.subtitleNodeContainer, scale: subtitleScale)
-            transition.updateSublayerTransformScaleAdditive(node: self.usernameNodeContainer, scale: subtitleScale)
-            
-            if let subtitleBadgeView = self.subtitleBadgeView, let subtitleBadgeSize {
-                let subtitleBadgeFrame = CGRect(origin: CGPoint(x: (subtitleSize.width + 8.0) * 0.5, y: floor((-subtitleBadgeSize.height) * 0.5)), size: subtitleBadgeSize)
-                transition.updateFrameAdditive(view: subtitleBadgeView, frame: subtitleBadgeFrame)
-                transition.updateAlpha(layer: subtitleBadgeView.layer, alpha: subtitleBadgeFraction)
-            }
-            
-            if let subtitleRatingView = self.subtitleRating?.view, let subtitleRatingSize {
-                let subtitleBadgeFrame = CGRect(origin: CGPoint(x: (-subtitleSize.width) * 0.5 - subtitleRatingInset, y: floor((-subtitleRatingSize.height) * 0.5)), size: subtitleRatingSize)
-                
-                if subtitleRatingView.frame.isEmpty {
-                    subtitleRatingView.frame = subtitleBadgeFrame
-                    subtitleRatingView.alpha = subtitleAlpha
-                } else {
-                    transition.updateFrameAdditive(view: subtitleRatingView, frame: subtitleBadgeFrame)
-                    transition.updateAlpha(layer: subtitleRatingView.layer, alpha: subtitleAlpha)
-                }
+                transition.updateFrameAdditive(view: subtitleRatingView, frame: subtitleBadgeFrame)
+                transition.updateAlpha(layer: subtitleRatingView.layer, alpha: subtitleAlpha)
             }
         }
         
@@ -2162,6 +2231,8 @@ final class PeerInfoHeaderNode: ASDisplayNode {
             )
             if let standardTitleView = standardTitle.view {
                 if standardTitleView.superview == nil {
+                    // The screen's title (Saved Messages, a media-only profile), read as a heading like the name.
+                    standardTitleView.accessibilityTraits = [.staticText, .header]
                     self.regularContentNode.view.addSubview(standardTitleView)
                 }
                 let standardTitleFrame = titleSize.centered(in: self.titleNodeContainer.frame).offsetBy(dx: 2.0, dy: 0.0)
@@ -2504,7 +2575,13 @@ final class PeerInfoHeaderNode: ASDisplayNode {
         
         let edgeEffectHeight: CGFloat = 60.0
         var edgeEffectFrame = CGRect(origin: CGPoint(x: 0.0, y: -50.0), size: CGSize(width: backgroundFrame.width, height: navigationHeight + 18.0 + 50.0))
-        edgeEffectFrame.origin.y += floorToScreenPixels(realAreaExpansionFraction * 50.0)
+        if self.customNavigationContentNode != nil {
+            // A pane's search bar stands in for the tabs, and the pane starts right below it, at `navigationHeight`:
+            // the edge effect ends there rather than covering the hidden tabs, which would fade the first result.
+            edgeEffectFrame.size.height = navigationHeight + 50.0
+        } else {
+            edgeEffectFrame.origin.y += floorToScreenPixels(realAreaExpansionFraction * 50.0)
+        }
         
         if additive {
             transition.updateFrameAdditive(layer: self.headerEdgeEffectView.layer, frame: edgeEffectFrame)
@@ -2724,7 +2801,9 @@ final class PeerInfoHeaderNode: ASDisplayNode {
                             minSize: CGSize(width: musicBandWidth, height: musicHeight),
                             action: { [weak self] in
                                 self?.displaySavedMusic?()
-                            }
+                            },
+                            // Its shown text; nothing while the track's title is still loading.
+                            accessibility: ComponentAccessibility(label: musicString.string.trimmingCharacters(in: .whitespacesAndNewlines), isHidden: musicString.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         )
                     ),
                     environment: {},
@@ -2732,6 +2811,7 @@ final class PeerInfoHeaderNode: ASDisplayNode {
                 )
                 let musicFrame = CGRect(origin: CGPoint(x: stripLeft, y: (apparentBackgroundHeight - backgroundHeight) + backgroundHeight - musicHeight - (hasBackground || self.isAvatarExpanded ? 0.0 : 4.0) + 1.0 - UIScreenPixel), size: musicSize)
                 if let musicView = music.view {
+                    self.regularContentNode.accessibilityTrailingView = musicView
                     if musicView.superview == nil {
                         // A newly loaded strip item fades in at its final position.
                         ContainedViewLayoutTransition.immediate.updateFrame(view: musicView, frame: musicFrame)
