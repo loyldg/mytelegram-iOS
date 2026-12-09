@@ -1,5 +1,4 @@
 import Foundation
-import LottieSettings
 import UIKit
 import Display
 import ComponentFlow
@@ -247,6 +246,7 @@ public final class MessageInputPanelComponent: Component {
     public let displayGiftSendButton: Bool
     public let returnKeyType: UIReturnKeyType?
     public let returnKeyAction: (() -> Void)?
+    public let returnKeyInsertsNewline: Bool
     public let resetInputContents: SendMessageInput?
     public let nextInputMode: (Bool) -> InputMode?
     public let areVoiceMessagesAvailable: Bool
@@ -320,6 +320,7 @@ public final class MessageInputPanelComponent: Component {
         displayGiftSendButton: Bool = false,
         returnKeyType: UIReturnKeyType? = nil,
         returnKeyAction: (() -> Void)? = nil,
+        returnKeyInsertsNewline: Bool = false,
         resetInputContents: SendMessageInput?,
         nextInputMode: @escaping (Bool) -> InputMode?,
         areVoiceMessagesAvailable: Bool,
@@ -393,6 +394,7 @@ public final class MessageInputPanelComponent: Component {
         self.displayGiftSendButton = displayGiftSendButton
         self.returnKeyType = returnKeyType
         self.returnKeyAction = returnKeyAction
+        self.returnKeyInsertsNewline = returnKeyInsertsNewline
         self.resetInputContents = resetInputContents
         self.areVoiceMessagesAvailable = areVoiceMessagesAvailable
         self.presentController = presentController
@@ -494,6 +496,9 @@ public final class MessageInputPanelComponent: Component {
             return false
         }
         if (lhs.returnKeyAction == nil) != (rhs.returnKeyAction == nil) {
+            return false
+        }
+        if lhs.returnKeyInsertsNewline != rhs.returnKeyInsertsNewline {
             return false
         }
         if lhs.resetInputContents != rhs.resetInputContents {
@@ -750,6 +755,10 @@ public final class MessageInputPanelComponent: Component {
             }
         }
         
+        public var inputTextView: UITextView? {
+            return (self.textField.view as? TextFieldComponent.View)?.inputTextView
+        }
+
         public func getSendMessageInput(applyAutocorrection: Bool = true) -> SendMessageInput {
             if let inputPanelView = self.inputPanel?.view as? ChatTextInputPanelComponent.View {
                 let _ = inputPanelView
@@ -1304,11 +1313,13 @@ public final class MessageInputPanelComponent: Component {
             }
             self.textField.parentState = state
 
-            let returnKeyType = component.returnKeyType ?? ([.videoChat, .gift].contains(component.style) ? UIReturnKeyType.send : UIReturnKeyType.default)
+            // A sending style's Return sends, unless the caller keeps sending to its own button and Return types a new line.
+            let returnKeySends = [.videoChat, .gift].contains(component.style) && !component.returnKeyInsertsNewline
+            let returnKeyType = component.returnKeyType ?? (returnKeySends ? UIReturnKeyType.send : UIReturnKeyType.default)
             let returnKeyAction: (() -> Void)?
             if let customReturnKeyAction = component.returnKeyAction {
                 returnKeyAction = customReturnKeyAction
-            } else if [.videoChat, .gift].contains(component.style) {
+            } else if returnKeySends {
                 returnKeyAction = { [weak self] in
                     self?.sendMessageAction()
                 }
@@ -1347,7 +1358,7 @@ public final class MessageInputPanelComponent: Component {
                         }
                     },
                     isOneLineWhenUnfocused: component.style == .media,
-                    emptyLineHandling: [.videoChat, .gift].contains(component.style) ? .notAllowed : .allowed,
+                    emptyLineHandling: returnKeySends ? .notAllowed : .allowed,
                     formatMenuAvailability: formatMenuAvailability,
                     returnKeyType: returnKeyType,
                     lockedFormatAction: {
@@ -1359,7 +1370,10 @@ public final class MessageInputPanelComponent: Component {
                     paste: { data in
                         component.paste(data)
                     },
-                    returnKeyAction: returnKeyAction
+                    returnKeyAction: returnKeyAction,
+                    commandReturnKeyAction: component.returnKeyInsertsNewline ? { [weak self] in
+                        self?.sendMessageAction()
+                    } : nil
                 )),
                 environment: {},
                 containerSize: availableTextFieldSize
@@ -1607,6 +1621,9 @@ public final class MessageInputPanelComponent: Component {
                 if placeholderView.superview == nil {
                     placeholderView.isUserInteractionEnabled = false
                     placeholderView.layer.anchorPoint = CGPoint()
+                    // VoiceOver: the text field reads these words as its label; the drawn placeholder is not read.
+                    placeholderView.accessibilityElementsHidden = true
+                    vibrancyPlaceholderView.accessibilityElementsHidden = true
                     self.addSubview(placeholderView)
                 }
                 transition.setPosition(view: placeholderView, position: placeholderFrame.origin.offsetBy(dx: self.fieldBackgroundView.frame.minX, dy: self.fieldBackgroundView.frame.minY))
@@ -1666,10 +1683,10 @@ public final class MessageInputPanelComponent: Component {
                 }
                 
                 var regularSegments: [AnimatedCountLabelView.Segment] = []
-                regularSegments.append(.number(viewCount, NSAttributedString(string: "\(viewCount)", font: Font.with(size: 15.0, traits: .monospacedNumbers), textColor: .white)))
+                regularSegments.append(.number(viewCount, NSAttributedString(string: countString(Int64(viewCount)), font: Font.with(size: 15.0, traits: .monospacedNumbers), textColor: .white)))
                 
                 var reactionSegments: [AnimatedCountLabelView.Segment] = []
-                reactionSegments.append(.number(reactionCount, NSAttributedString(string: "\(reactionCount)", font: Font.with(size: 15.0, traits: .monospacedNumbers), textColor: .white)))
+                reactionSegments.append(.number(reactionCount, NSAttributedString(string: countString(Int64(reactionCount)), font: Font.with(size: 15.0, traits: .monospacedNumbers), textColor: .white)))
                 
                 let viewStatsTextLayout = viewStatsCountText.update(size: CGSize(width: availableSize.width, height: size.height), segments: regularSegments, transition: viewsTransition.containedViewLayoutTransition)
                 let reactionStatsTextLayout = reactionStatsCountText.update(size: CGSize(width: availableSize.width, height: size.height), segments: reactionSegments, transition: viewsTransition.containedViewLayoutTransition)
@@ -1705,6 +1722,21 @@ public final class MessageInputPanelComponent: Component {
             }
             
             if let textFieldView = self.textField.view as? TextFieldComponent.View {
+                let accessibilityPlaceholder: String
+                switch component.placeholder {
+                case let .plain(text):
+                    accessibilityPlaceholder = text
+                case let .counter(items):
+                    accessibilityPlaceholder = items.map { item -> String in
+                        switch item.content {
+                        case let .text(text):
+                            return text
+                        case let .number(value, _):
+                            return "\(value)"
+                        }
+                    }.joined()
+                }
+                textFieldView.setAccessibilityFieldLabel(accessibilityPlaceholder)
                 if textFieldView.superview == nil {
                     self.textClippingView.addSubview(textFieldView)
                     
@@ -2016,8 +2048,7 @@ public final class MessageInputPanelComponent: Component {
                         content: AnyComponent(LottieComponent(
                             content: LottieComponent.AppBundleContent(name: "BinBlue"),
                             color: .white,
-                            startingPosition: .begin,
-                            lottieSettings: component.context.lottieRenderingSettings
+                            startingPosition: .begin
                         )),
                         action: { [weak self] in
                             guard let self, let component = self.component else {
@@ -2427,8 +2458,7 @@ public final class MessageInputPanelComponent: Component {
                 component: AnyComponent(Button(
                     content: AnyComponent(LottieComponent(
                         content: LottieComponent.AppBundleContent(name: animationName),
-                        color: stickerButtonColor,
-                        lottieSettings: component.context.lottieRenderingSettings
+                        color: stickerButtonColor
                     )),
                     action: { [weak self] in
                         guard let self else {
@@ -2444,6 +2474,18 @@ public final class MessageInputPanelComponent: Component {
                 if stickerButtonView.superview == nil {
                     self.addSubview(stickerButtonView)
                 }
+                // VoiceOver: the glyph shows the input the button switches to.
+                switch inputMode {
+                case .text:
+                    stickerButtonView.accessibilityLabel = component.strings.VoiceOver_Keyboard
+                case .stickers:
+                    stickerButtonView.accessibilityLabel = component.strings.VoiceOver_Stickers
+                case .emoji:
+                    stickerButtonView.accessibilityLabel = component.strings.EmojiInput_TabEmoji
+                case .none:
+                    stickerButtonView.accessibilityLabel = nil
+                }
+                stickerButtonView.accessibilityElementsHidden = hasMediaRecording || hasMediaEditing || !inputModeVisible || component.disabledPlaceholder != nil
                 let stickerIconFrame = CGRect(origin: CGPoint(x: fieldIconNextX - stickerButtonSize.width, y: fieldBackgroundFrame.maxY - 4.0 - stickerButtonSize.height), size: stickerButtonSize)
                 transition.setPosition(view: stickerButtonView, position: stickerIconFrame.center)
                 transition.setBounds(view: stickerButtonView, bounds: CGRect(origin: CGPoint(), size: stickerIconFrame.size))
@@ -2476,6 +2518,7 @@ public final class MessageInputPanelComponent: Component {
                         ),
                         tag: timeoutButtonTag,
                         minSize: CGSize(width: 32.0, height: 32.0),
+                        accessibility: component.style == .media ? ComponentAccessibility(label: component.timeoutSelected ? component.strings.VoiceOver_SelfDestructTimerOn(timeoutValue).string : component.strings.VoiceOver_SelfDestructTimerOff) : ComponentAccessibility(label: component.strings.VoiceOver_MessageInput_Timer, value: timeoutValue, traits: component.timeoutSelected ? .selected : []),
                         action: { view, gesture in
                             timeoutAction(view, gesture)
                         }
